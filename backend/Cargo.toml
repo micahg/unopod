@@ -23,7 +23,7 @@ url = "2"
 # Only for tests: makes throwaway signing keys.
 base64 = "0.22"
 rand = "0.8"
-rsa = "0.9"
+rsa = "0.10"
 
 # Key generation is painfully slow unoptimised.
 [profile.dev.package.num-bigint-dig]
