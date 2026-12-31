@@ -15,8 +15,9 @@ use axum::{
     extract::State,
     http::{HeaderMap, Method, StatusCode, Uri, header},
     response::IntoResponse,
-    routing::get,
+    routing::{any, get},
 };
+use tower_http::services::{ServeDir, ServeFile};
 use url::Url;
 
 use crate::{
@@ -54,7 +55,6 @@ pub async fn run() -> Result<()> {
         auth0_domain: required("AUTH0_DOMAIN")?,
         auth0_audience: required("AUTH0_AUDIENCE")?,
         jwks_url: optional("AUTH0_JWKS_URL"),
-        demo_feed_url: optional("DEMO_FEED_URL"),
     };
     let address = optional("BIND_ADDRESS").unwrap_or_else(|| "0.0.0.0:8787".into());
 
@@ -81,11 +81,20 @@ pub async fn run() -> Result<()> {
         keys: KeyCache::new(),
     });
 
+    // The built web app. Any other path gets `index.html`, so that reloading a
+    // page inside the app works.
+    let web = optional("STATIC_DIR")
+        .map(|dir| ServeDir::new(&dir).fallback(ServeFile::new(format!("{dir}/index.html"))));
+
     let router = Router::new()
         // For Kubernetes health checks.
         .route("/healthz", get(|| async { "ok" }))
-        .fallback(handle)
-        .with_state(shared);
+        .route("/v1/{*path}", any(handle));
+    let router = match web {
+        Some(web) => router.fallback_service(web),
+        None => router.fallback(handle),
+    }
+    .with_state(shared);
 
     let listener = tokio::net::TcpListener::bind(&address)
         .await

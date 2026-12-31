@@ -2,7 +2,7 @@
 //!
 //!     cargo test --test http -- --ignored
 //!
-//! `server` needs Docker (for S3). `worker` needs `npm install`.
+//! `server` needs Docker (for S3). `worker` needs `npm install`. Both need the web app built.
 //! Neither touches a real Auth0 tenant or the internet.
 
 use std::{
@@ -23,7 +23,8 @@ use serde_json::{Value, json};
 
 const DOMAIN: &str = "tenant.example";
 const AUDIENCE: &str = "https://api.example";
-const FEED: &[u8] = include_bytes!("fixtures/sample.xml");
+/// Built by `npm run build` in `web/`.
+const WEB: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../web/dist");
 /// The first version that enforces `If-Match`; 3.8 silently ignores it.
 const S3_IMAGE: &str = "localstack/localstack:4.9.2";
 
@@ -56,12 +57,10 @@ fn token(user: &str, audience: &str) -> String {
     encode(&header, &claims, &keys().0).unwrap()
 }
 
-/// Stands in for Auth0 and for a podcast publisher.
+/// Stands in for Auth0.
 async fn fake_internet() -> String {
     let jwks = keys().1.clone();
-    let router = Router::new()
-        .route("/jwks.json", get(move || async move { jwks }))
-        .route("/feed.xml", get(|| async { FEED }));
+    let router = Router::new().route("/jwks.json", get(move || async move { jwks }));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     tokio::spawn(async move { axum::serve(listener, router).await });
@@ -162,7 +161,7 @@ async fn server() {
         .env("AUTH0_DOMAIN", DOMAIN)
         .env("AUTH0_AUDIENCE", AUDIENCE)
         .env("AUTH0_JWKS_URL", format!("{internet}/jwks.json"))
-        .env("DEMO_FEED_URL", format!("{internet}/feed.xml"))
+        .env("STATIC_DIR", WEB)
         .env("BIND_ADDRESS", format!("127.0.0.1:{port}"))
         .env("S3_BUCKET", "unopod-test")
         .env("S3_ENDPOINT", endpoint)
@@ -200,7 +199,6 @@ async fn worker() {
         .args(["--var", &format!("AUTH0_DOMAIN:{DOMAIN}")])
         .args(["--var", &format!("AUTH0_AUDIENCE:{AUDIENCE}")])
         .args(["--var", &format!("AUTH0_JWKS_URL:{internet}/jwks.json")])
-        .args(["--var", &format!("DEMO_FEED_URL:{internet}/feed.xml")])
         .process_group(0)
         .spawn()
         .unwrap();
@@ -261,7 +259,7 @@ async fn behaves_like_unopod(base: &str) {
             "/v1/subscriptions",
             StatusCode::METHOD_NOT_ALLOWED,
         ),
-        (Method::GET, "/nowhere", StatusCode::NOT_FOUND),
+        (Method::GET, "/v1/nowhere", StatusCode::NOT_FOUND),
     ] {
         let response = client
             .request(method, format!("{base}{path}"))
@@ -315,8 +313,11 @@ async fn behaves_like_unopod(base: &str) {
     }
     assert_eq!(list(&bob, "").await["total"], 4);
 
-    // Fetching and parsing a publisher's feed.
-    let episodes: Value = client.get(base).send().await.unwrap().json().await.unwrap();
-    let expected = unopod::feed::parse_episodes(FEED).unwrap();
-    assert_eq!(episodes, serde_json::to_value(expected).unwrap());
+    // The web app, including a path that only the app itself knows about.
+    let index = std::fs::read_to_string(format!("{WEB}/index.html")).expect("build web/ first");
+    for path in ["/", "/some/page"] {
+        let response = client.get(format!("{base}{path}")).send().await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.text().await.unwrap(), index);
+    }
 }

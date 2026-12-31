@@ -6,22 +6,18 @@ use serde::Serialize;
 use url::Url;
 
 use crate::{
-    auth, feed,
+    auth,
     keys::KeyCache,
     platform::{Platform, Result},
     store,
     subscriptions::{self, AddRequest, MAX_PER_REQUEST},
 };
 
-/// Fixed for now. This route goes away once the combined feed exists.
-pub const DEMO_FEED_URL: &str = "https://feeds.simplecast.com/q8x9cVws";
-
 pub struct Config {
     pub auth0_domain: String,
     pub auth0_audience: String,
     /// Where to get the signing keys. Only tests need to change this.
     pub jwks_url: Option<String>,
-    pub demo_feed_url: Option<String>,
 }
 
 pub struct Request {
@@ -92,7 +88,6 @@ async fn route(
     request: Request,
 ) -> Result<Response> {
     match (request.method.as_str(), request.url.path()) {
-        ("GET", "/") => demo_episodes(platform, config).await,
         ("GET" | "POST", "/v1/subscriptions") => {
             // Everything under /v1 needs a signed-in user.
             let Some(user_id) = signed_in_user(platform, config, keys, &request).await? else {
@@ -105,7 +100,7 @@ async fn route(
                 _ => list_subscriptions(platform, &request, &user_id).await,
             }
         }
-        (_, "/" | "/v1/subscriptions") => Ok(Response::text(405, "method not allowed")),
+        (_, "/v1/subscriptions") => Ok(Response::text(405, "method not allowed")),
         _ => Ok(Response::text(404, "not found")),
     }
 }
@@ -175,19 +170,5 @@ async fn list_subscriptions(
     Ok(match subscriptions::page(&list, &request.url) {
         Ok(page) => Response::json(&page),
         Err(message) => Response::text(400, message),
-    })
-}
-
-async fn demo_episodes(platform: &impl Platform, config: &Config) -> Result<Response> {
-    let url = config.demo_feed_url.as_deref().unwrap_or(DEMO_FEED_URL);
-    let upstream = platform.fetch(url).await?;
-
-    if upstream.status != 200 {
-        return Ok(Response::text(502, "the publisher did not return the feed"));
-    }
-
-    Ok(match feed::parse_episodes(&upstream.body) {
-        Ok(episodes) => Response::json(&episodes),
-        Err(err) => Response::text(502, format!("could not parse the feed: {err}")),
     })
 }

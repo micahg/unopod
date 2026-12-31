@@ -1,0 +1,90 @@
+import { useAuth0 } from '@auth0/auth0-react'
+import {
+  Alert,
+  Button,
+  List,
+  ListItem,
+  ListItemText,
+  Paper,
+  Stack,
+  TextField,
+  Typography,
+} from '@mui/material'
+import { type FormEvent, useCallback, useEffect, useState } from 'react'
+import { type Subscription, addSubscription, listSubscriptions } from './api'
+
+export default function Subscriptions() {
+  const { getAccessTokenSilently } = useAuth0()
+  const [list, setList] = useState<Subscription[]>()
+  const [url, setUrl] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [problem, setProblem] = useState('')
+
+  const token = useCallback(async () => {
+    const value = await getAccessTokenSilently()
+    if (!value) throw new Error('Could not get a token. Sign out and in again.')
+    return value
+  }, [getAccessTokenSilently])
+
+  const load = useCallback(async () => {
+    setList(await listSubscriptions(await token()))
+  }, [token])
+
+  const report = (error: unknown) =>
+    setProblem(error instanceof Error ? error.message : String(error))
+
+  useEffect(() => {
+    load().catch(report)
+  }, [load])
+
+  async function add(event: FormEvent) {
+    event.preventDefault()
+    setBusy(true)
+    setProblem('')
+    try {
+      await addSubscription(await token(), url.trim())
+      setUrl('')
+      await load()
+    } catch (error) {
+      report(error)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <>
+      <Stack component="form" direction="row" spacing={1} onSubmit={add}>
+        <TextField
+          label="Podcast feed URL"
+          type="url"
+          size="small"
+          fullWidth
+          required
+          value={url}
+          onChange={(event) => setUrl(event.target.value)}
+        />
+        <Button type="submit" variant="contained" disabled={busy}>
+          Add
+        </Button>
+      </Stack>
+      {problem && <Alert severity="error">{problem}</Alert>}
+      {list?.length === 0 && <Typography>No subscriptions yet.</Typography>}
+      {list && list.length > 0 && (
+        <Paper variant="outlined">
+          <List>
+            {list.map((subscription) => (
+              <ListItem key={subscription.guid}>
+                <ListItemText
+                  primary={subscription.feed_url}
+                  secondary={`Changed ${new Date(subscription.subscription_changed).toLocaleString()}`}
+                  sx={{ overflowWrap: 'anywhere' }}
+                />
+              </ListItem>
+            ))}
+          </List>
+        </Paper>
+      )}
+    </>
+  )
+}

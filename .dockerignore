@@ -1,0 +1,8 @@
+**/target
+**/build
+**/node_modules
+**/dist
+**/.wrangler
+**/.dev.vars
+**/*.local
+.git

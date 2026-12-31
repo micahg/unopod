@@ -23,7 +23,6 @@ async fn fetch(mut req: Request, env: Env, _ctx: Context) -> Result<Response> {
         auth0_domain: env.var("AUTH0_DOMAIN")?.to_string(),
         auth0_audience: env.var("AUTH0_AUDIENCE")?.to_string(),
         jwks_url: env.var("AUTH0_JWKS_URL").ok().map(|v| v.to_string()),
-        demo_feed_url: env.var("DEMO_FEED_URL").ok().map(|v| v.to_string()),
     };
     let request = app::Request {
         method: req.method().to_string(),

@@ -36,12 +36,16 @@ Build order: backend, web, Garmin, Android. An early Garmin test (download, play
 
 ## State on 2026-12-31
 
-- Built: Auth0 token check, `POST` and `GET /v1/subscriptions`, running as a Worker (R2) or a server (S3), local only. `GET /` still lists one fixed feed. Not deployed.
-- Not built: `GET/PATCH/DELETE /v1/subscriptions/{guid}`, `/v1/deletions/{id}`, the spec's background lookup of a feed's own `podcast:guid`, the combined feed, sync, web.
+- Built: Auth0 token check, `POST` and `GET /v1/subscriptions`, running as a Worker (R2) or a server (S3), local only. React + MUI web app in `web/` (sign in, add, list). Not deployed.
+- Not built: `GET/PATCH/DELETE /v1/subscriptions/{guid}`, `/v1/deletions/{id}`, the spec's background lookup of a feed's own `podcast:guid`, the combined feed, sync.
 - Not yet tried with a real Auth0 token.
 - Parsing a 3.2 MB feed took about 23 ms natively, over the free plan's 10 ms CPU limit.
 
-## Commands (run in `backend/`)
+## Commands
+
+- In `web/`: `npm run dev` (5173, proxies `/v1` to 8787), `npm run build` (needed before the HTTP tests)
+
+In `backend/`:
 
 - `cargo test`, `cargo clippy --all-targets -- -D warnings`, `cargo fmt --check`
 - `npx wrangler dev` (http://localhost:8787)
