@@ -9,8 +9,21 @@ and progress sync are not built yet, and anything may change.
 | ---------- | ------------------------------ |
 | `spec/`    | The sync spec and examples     |
 | `backend/` | Rust: Worker or server         |
+| `web/`     | React web app                  |
 
-`web/`, `garmin/` and `android/` get added when there is something to put in them.
+`garmin/` and `android/` get added when there is something to put in them.
+
+## Web app
+
+```sh
+cd web
+npm install
+npm run dev     # http://localhost:5173, with the backend running on 8787
+npm run build   # needed before the backend can serve it
+```
+
+Sign-in needs `http://localhost:5173` in the Auth0 application's callback URLs,
+logout URLs and web origins.
 
 ## Backend
 
@@ -23,7 +36,7 @@ npm install
 npx wrangler dev                        # Worker on http://localhost:8787
 cargo test                              # quick tests
 cargo test --test http -- --ignored     # HTTP tests against both (needs Docker)
-docker build -t unopod .                # server image
+docker build -f Dockerfile -t unopod .. # server image
 ```
 
 The Auth0 and bucket settings in `backend/wrangler.toml` belong to this
@@ -39,6 +52,7 @@ The server is configured with environment variables:
 | `S3_BUCKET`                    | Bucket for user files (required)                     |
 | `S3_ENDPOINT`                  | For S3-compatible stores; leave unset for AWS        |
 | `AWS_REGION` and credentials   | The usual AWS variables, or a pod role               |
+| `STATIC_DIR`                   | Built web app to serve (set in the image)            |
 | `BIND_ADDRESS`                 | Default `0.0.0.0:8787`                               |
 
 `GET /healthz` is for health checks. Put HTTPS in front with an ingress that
