@@ -1,0 +1,15 @@
+name = "unopod"
+main = "build/index.js"
+compatibility_date = "2026-12-01"
+
+[build]
+command = "worker-build --release"
+
+# Neither of these is secret.
+[vars]
+AUTH0_DOMAIN = "unopod-dev.ca.auth0.com"
+AUTH0_AUDIENCE = "https://unopod.steakholdermeating.com/api"
+
+[[r2_buckets]]
+binding = "BUCKET"
+bucket_name = "unopod-dev"
