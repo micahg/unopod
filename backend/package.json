@@ -1,0 +1,11 @@
+{
+  "name": "unopod",
+  "private": true,
+  "devDependencies": {
+    "wrangler": "^4.177.0"
+  },
+  "license": "MIT",
+  "overrides": {
+    "ws": "^8.23.4"
+  }
+}
