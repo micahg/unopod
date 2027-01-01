@@ -3,6 +3,8 @@
 
 use std::time::Duration;
 
+use futures_util::StreamExt;
+
 use worker::{
     Bucket, Conditional, Context, Date, Delay, Env, Fetch, Headers, Request, Response, Result, Url,
     event, send::SendFuture,
@@ -11,14 +13,14 @@ use worker::{
 use crate::{
     app,
     keys::KeyCache,
-    platform::{self, Fetched, Platform, StoredFile},
+    platform::{self, Fetched, MAX_FEED, Platform, StoredFile},
 };
 
 /// Lasts as long as this copy of the Worker does.
 static KEYS: KeyCache = KeyCache::new();
 
 #[event(fetch)]
-async fn fetch(mut req: Request, env: Env, _ctx: Context) -> Result<Response> {
+async fn fetch(mut req: Request, env: Env, ctx: Context) -> Result<Response> {
     let config = app::Config {
         auth0_domain: env.var("AUTH0_DOMAIN")?.to_string(),
         auth0_audience: env.var("AUTH0_AUDIENCE")?.to_string(),
@@ -36,6 +38,10 @@ async fn fetch(mut req: Request, env: Env, _ctx: Context) -> Result<Response> {
     };
 
     let response = app::handle(&cloudflare, &config, &KEYS, request).await;
+    if let Some(work) = response.follow_up {
+        // Keeps the Worker alive after the reply has been sent.
+        ctx.wait_until(async move { app::look_up_guids(&cloudflare, work).await });
+    }
 
     let headers = Headers::new();
     for (name, value) in response.headers {
@@ -100,6 +106,24 @@ impl Platform for Cloudflare {
                 status: response.status_code(),
                 body: response.bytes().await.map_err(failed)?,
             })
+        })
+    }
+
+    // Cloudflare's network has no route to anyone's private addresses.
+    fn fetch_feed(&self, url: &str) -> impl Future<Output = platform::Result<Fetched>> + Send {
+        SendFuture::new(async move {
+            let url = Url::parse(url).map_err(|err| platform::Error(err.to_string()))?;
+            let mut response = Fetch::Url(url).send().await.map_err(failed)?;
+            let status = response.status_code();
+            let mut body = Vec::new();
+            let mut stream = response.stream().map_err(failed)?;
+            while let Some(chunk) = stream.next().await {
+                body.extend(chunk.map_err(failed)?);
+                if body.len() > MAX_FEED {
+                    return Err(platform::Error("feed is too large".into()));
+                }
+            }
+            Ok(Fetched { status, body })
         })
     }
 

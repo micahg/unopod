@@ -11,7 +11,7 @@ import {
   Typography,
 } from '@mui/material'
 import { type FormEvent, useCallback, useEffect, useState } from 'react'
-import { type Subscription, addSubscription, listSubscriptions } from './api'
+import { type Subscription, addSubscription, deleteSubscription, listSubscriptions } from './api'
 
 export default function Subscriptions() {
   const { getAccessTokenSilently } = useAuth0()
@@ -52,6 +52,20 @@ export default function Subscriptions() {
     }
   }
 
+  async function remove(subscription: Subscription) {
+    if (!window.confirm(`Remove ${subscription.feed_url}?`)) return
+    setBusy(true)
+    setProblem('')
+    try {
+      await deleteSubscription(await token(), subscription.guid)
+      await load()
+    } catch (error) {
+      report(error)
+    } finally {
+      setBusy(false)
+    }
+  }
+
   return (
     <>
       <Stack component="form" direction="row" spacing={1} onSubmit={add}>
@@ -74,7 +88,15 @@ export default function Subscriptions() {
         <Paper variant="outlined">
           <List>
             {list.map((subscription) => (
-              <ListItem key={subscription.guid}>
+              <ListItem
+                key={subscription.guid}
+                secondaryAction={
+                  <Button color="error" disabled={busy} onClick={() => remove(subscription)}>
+                    Remove
+                  </Button>
+                }
+                sx={{ pr: 14 }}
+              >
                 <ListItemText
                   primary={subscription.feed_url}
                   secondary={`Changed ${new Date(subscription.subscription_changed).toLocaleString()}`}

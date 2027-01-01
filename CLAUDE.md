@@ -32,18 +32,19 @@ Build order: backend, web, Garmin, Android. An early Garmin test (download, play
 - Auth0 dev tenant `unopod-dev.ca.auth0.com`; API `unopod-api`, audience `https://unopod.steakholdermeating.com/api`; SPA `unopod-web`, client ID `o05BV3G4UeaIW2jCIfH9tPV2DsrIJZOD` (public). Android gets a Native app later.
 - `unopod.steakholdermeating.com` is the address for now.
 - Subscriptions live in `users/{userId}/subscriptions.json`.
-- Delete (not built): R2 has no multi-file transaction, so mark the subscription deleted in one write, then clean up.
+- Delete: R2 has no multi-file transaction, so the subscription is marked deleted and the deletion recorded in one write. Later per-subscription data needs cleaning up afterwards.
+- Fetch user-typed URLs only with `Platform::fetch_feed`, which blocks private addresses in the server.
 
 ## State on 2026-12-31
 
-- Built: Auth0 token check, `POST` and `GET /v1/subscriptions`, running as a Worker (R2) or a server (S3), local only. React + MUI web app in `web/` (sign in, add, list). Not deployed.
-- Not built: `GET/PATCH/DELETE /v1/subscriptions/{guid}`, `/v1/deletions/{id}`, the spec's background lookup of a feed's own `podcast:guid`, the combined feed, sync.
+- Built: Auth0 token check, all Open Podcast API subscription endpoints (including the background `podcast:guid` lookup), running as a Worker (R2) or a server (S3), local only. React + MUI web app in `web/` (sign in, add, list, remove). Not deployed.
+- Not built: the combined feed, sync. A changed feed URL does not keep the old one.
 - Not yet tried with a real Auth0 token.
 - Parsing a 3.2 MB feed took about 23 ms natively, over the free plan's 10 ms CPU limit.
 
 ## Commands
 
-- In `web/`: `npm run dev` (5173, proxies `/v1` to 8787), `npm run build` (needed before the HTTP tests)
+- In `web/`: `npm run dev` (5173, proxies `/v1` to 8787), `npm run build` (needed before the HTTP tests), `npm test`
 
 In `backend/`:
 

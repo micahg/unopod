@@ -3,6 +3,7 @@
 
 use std::{
     env,
+    net::{IpAddr, SocketAddr},
     sync::Arc,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -17,13 +18,17 @@ use axum::{
     response::IntoResponse,
     routing::{any, get},
 };
+use reqwest::{
+    dns::{Addrs, Name, Resolve, Resolving},
+    redirect,
+};
 use tower_http::services::{ServeDir, ServeFile};
-use url::Url;
+use url::{Host, Url};
 
 use crate::{
     app,
     keys::KeyCache,
-    platform::{Error, Fetched, Platform, Result, StoredFile},
+    platform::{Error, Fetched, MAX_FEED, Platform, Result, StoredFile},
 };
 
 /// Largest request body accepted.
@@ -33,6 +38,118 @@ struct Server {
     s3: Client,
     bucket: String,
     http: reqwest::Client,
+    feeds: Feeds,
+}
+
+/// Whether an address is on the public internet. Without this, a user could
+/// make the pod request things inside the cluster.
+pub fn is_public(address: IpAddr) -> bool {
+    match address {
+        IpAddr::V4(ip) => {
+            let [a, b, ..] = ip.octets();
+            !(ip.is_private()
+                || ip.is_loopback()
+                || ip.is_link_local()
+                || ip.is_broadcast()
+                || ip.is_multicast()
+                || ip.is_documentation()
+                // "This network", carrier-grade NAT, benchmarking, reserved.
+                || a == 0
+                || (a == 100 && (64..128).contains(&b))
+                || (a == 198 && (18..20).contains(&b))
+                || a >= 240)
+        }
+        IpAddr::V6(ip) => match ip.to_ipv4_mapped() {
+            Some(v4) => is_public(IpAddr::V4(v4)),
+            // Only global unicast, 2000::/3, and not the tunnelling ranges
+            // that carry an IPv4 address inside.
+            None => {
+                let [first, second, ..] = ip.segments();
+                (first & 0xe000) == 0x2000
+                    && first != 0x2002
+                    && !(first == 0x2001 && (second == 0 || second == 0x0db8))
+            }
+        },
+    }
+}
+
+/// Which addresses a feed may come from.
+type Allowed = fn(IpAddr) -> bool;
+
+/// An address written as numbers skips the name lookup, so check it here.
+fn is_allowed(url: &Url, allowed: Allowed) -> bool {
+    match url.host() {
+        Some(Host::Ipv4(ip)) => allowed(ip.into()),
+        Some(Host::Ipv6(ip)) => allowed(ip.into()),
+        Some(Host::Domain(_)) => true,
+        None => false,
+    }
+}
+
+/// Looks names up as usual, then drops any address that isn't allowed. The
+/// connection is made to exactly what this returns.
+struct Filtered(Allowed);
+
+impl Resolve for Filtered {
+    fn resolve(&self, name: Name) -> Resolving {
+        let allowed = self.0;
+        Box::pin(async move {
+            let found: Vec<SocketAddr> = tokio::net::lookup_host((name.as_str(), 0))
+                .await?
+                .filter(|address| allowed(address.ip()))
+                .collect();
+            if found.is_empty() {
+                return Err("no allowed address".into());
+            }
+            Ok(Box::new(found.into_iter()) as Addrs)
+        })
+    }
+}
+
+/// Fetches addresses that users typed. The same check applies to the address
+/// given, to name lookups and to every redirect.
+pub struct Feeds {
+    http: reqwest::Client,
+    allowed: Allowed,
+}
+
+impl Feeds {
+    pub fn new(allowed: fn(IpAddr) -> bool) -> Result<Self> {
+        let http = reqwest::Client::builder()
+            .timeout(Duration::from_secs(20))
+            .user_agent("unopod")
+            // A proxy would do its own name lookup.
+            .no_proxy()
+            .dns_resolver(Arc::new(Filtered(allowed)))
+            .redirect(redirect::Policy::custom(move |attempt| {
+                if attempt.previous().len() > 5 || !is_allowed(attempt.url(), allowed) {
+                    attempt.error("redirect refused")
+                } else {
+                    attempt.follow()
+                }
+            }))
+            .build()
+            .map_err(|err| Error(err.to_string()))?;
+        Ok(Self { http, allowed })
+    }
+
+    pub async fn fetch(&self, url: &str) -> Result<Fetched> {
+        let failed = |err: reqwest::Error| Error(err.to_string());
+        let url = Url::parse(url).map_err(|err| Error(err.to_string()))?;
+        if !is_allowed(&url, self.allowed) {
+            return Err(Error("private address refused".into()));
+        }
+        let mut response = self.http.get(url).send().await.map_err(failed)?;
+        let status = response.status().as_u16();
+        let mut body = Vec::new();
+        while let Some(chunk) = response.chunk().await.map_err(failed)? {
+            body.extend_from_slice(&chunk);
+            if body.len() > MAX_FEED {
+                return Err(Error("feed is too large".into()));
+            }
+        }
+        Ok(Fetched { status, body })
+    }
 }
 
 /// Built once and shared by every request.
@@ -66,7 +183,13 @@ pub async fn run() -> Result<()> {
         s3 = s3.endpoint_url(endpoint).force_path_style(true);
     }
 
+    // Only for tests and development.
+    let allowed: Allowed = match optional("ALLOW_PRIVATE_FEEDS").as_deref() {
+        Some("true") => |_| true,
+        _ => is_public,
+    };
     let server = Server {
+        feeds: Feeds::new(allowed)?,
         s3: Client::from_conf(s3.build()),
         bucket: required("S3_BUCKET")?,
         http: reqwest::Client::builder()
@@ -154,7 +277,12 @@ async fn handle(
         authorization: text(header::AUTHORIZATION).map(String::from),
         body: body.to_vec(),
     };
-    let response = app::handle(&shared.server, &shared.config, &shared.keys, request).await;
+    let mut response = app::handle(&shared.server, &shared.config, &shared.keys, request).await;
+    if let Some(work) = response.follow_up.take() {
+        let shared = shared.clone();
+        // Runs on its own, after the reply.
+        tokio::spawn(async move { app::look_up_guids(&shared.server, work).await });
+    }
 
     let status = StatusCode::from_u16(response.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
     let mut reply = (status, response.body).into_response();
@@ -234,6 +362,10 @@ impl Platform for Server {
             status: response.status().as_u16(),
             body: response.bytes().await.map_err(failed)?.to_vec(),
         })
+    }
+
+    async fn fetch_feed(&self, url: &str) -> Result<Fetched> {
+        self.feeds.fetch(url).await
     }
 
     fn now_ms(&self) -> u64 {

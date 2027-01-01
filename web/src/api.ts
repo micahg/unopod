@@ -1,6 +1,8 @@
 export interface Subscription {
   feed_url: string
   guid: string
+  /** Set when the podcast has since been given another GUID. */
+  new_guid?: string
   is_subscribed: boolean
   subscription_changed: string
 }
@@ -21,7 +23,8 @@ async function call<T>(token: string, path: string, init?: RequestInit): Promise
     headers: { Authorization: `Bearer ${token}` },
   })
   if (!response.ok) {
-    throw new Error(`${response.status}: ${await response.text()}`)
+    const problem = await response.json().catch(() => undefined)
+    throw new Error(`${response.status}: ${problem?.message ?? response.statusText}`)
   }
   return response.json()
 }
@@ -44,4 +47,8 @@ export async function addSubscription(token: string, feedUrl: string): Promise<v
   if (result.failure.length > 0) {
     throw new Error(result.failure[0].message)
   }
+}
+
+export async function deleteSubscription(token: string, guid: string): Promise<void> {
+  await call(token, `/v1/subscriptions/${guid}`, { method: 'DELETE' })
 }

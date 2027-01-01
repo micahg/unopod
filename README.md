@@ -2,7 +2,7 @@
 
 One combined podcast feed, with playback progress synced between devices.
 
-**Early development.** You can add and list subscriptions. The combined feed
+**Early development.** Subscriptions work. The combined feed
 and progress sync are not built yet, and anything may change.
 
 | Folder     | Contents                       |
@@ -19,6 +19,7 @@ and progress sync are not built yet, and anything may change.
 cd web
 npm install
 npm run dev     # http://localhost:5173, with the backend running on 8787
+npm test        # or `npm run coverage`
 npm run build   # needed before the backend can serve it
 ```
 
@@ -53,6 +54,7 @@ The server is configured with environment variables:
 | `S3_ENDPOINT`                  | For S3-compatible stores; leave unset for AWS        |
 | `AWS_REGION` and credentials   | The usual AWS variables, or a pod role               |
 | `STATIC_DIR`                   | Built web app to serve (set in the image)            |
+| `ALLOW_PRIVATE_FEEDS`          | `true` lets feeds be on private networks (testing)   |
 | `BIND_ADDRESS`                 | Default `0.0.0.0:8787`                               |
 
 `GET /healthz` is for health checks. Put HTTPS in front with an ingress that
@@ -60,6 +62,16 @@ sets `X-Forwarded-Proto`.
 
 The S3 store must enforce `If-Match` and `If-None-Match` on writes. Without
 that, two requests can silently overwrite each other's changes.
+
+## API
+
+Subscriptions follow the
+[Open Podcast API](https://openpodcastapi.org/specs/subscriptions/) draft,
+in JSON only:
+
+- `GET`, `POST /v1/subscriptions`
+- `GET`, `PATCH`, `DELETE /v1/subscriptions/{guid}`
+- `GET /v1/deletions/{id}`
 
 ## License
 
