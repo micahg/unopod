@@ -9,58 +9,36 @@ use std::{
     net::TcpListener,
     os::unix::process::CommandExt,
     process::{Child, Command},
-    sync::OnceLock,
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant},
 };
 
 use aws_sdk_s3::config::{BehaviorVersion, Credentials, Region};
 use axum::{Router, routing::get};
-use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-use jsonwebtoken::{Algorithm, EncodingKey, Header, encode};
 use reqwest::{Client, Method, StatusCode};
-use rsa::{PrivateKey, pkcs1::EncodeRsaPrivateKey, traits::PublicKeyParts};
 use serde_json::{Value, json};
 
-const DOMAIN: &str = "tenant.example";
-const AUDIENCE: &str = "https://api.example";
+mod common;
+use common::{AUDIENCE, DOMAIN, jwks, token};
+
+const FEED_GUID: &str = "917393e3-1b1e-5cef-ace4-edaa54e1f810";
+const FEED_WITH_GUID: &str = r#"<?xml version="1.0"?>
+<rss version="2.0" xmlns:podcast="https://podcastindex.org/namespace/1.0">
+  <channel>
+    <title>Show</title>
+    <podcast:guid>917393e3-1b1e-5cef-ace4-edaa54e1f810</podcast:guid>
+  </channel>
+</rss>"#;
 /// Built by `npm run build` in `web/`.
 const WEB: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../web/dist");
 /// The first version that enforces `If-Match`; 3.8 silently ignores it.
 const S3_IMAGE: &str = "localstack/localstack:4.9.2";
 
-/// A throwaway signing key, and the public half as Auth0 would publish it.
-fn keys() -> &'static (EncodingKey, String) {
-    static KEYS: OnceLock<(EncodingKey, String)> = OnceLock::new();
-    KEYS.get_or_init(|| {
-        let private = PrivateKey::new(&mut rand::rng(), 2048).unwrap();
-        let public = private.to_public_key();
-        let jwks = json!({ "keys": [{
-            "kty": "RSA", "kid": "test", "use": "sig", "alg": "RS256",
-            "n": URL_SAFE_NO_PAD.encode(public.n_bytes()),
-            "e": URL_SAFE_NO_PAD.encode(public.e_bytes()),
-        }]});
-        let der = private.to_pkcs1_der().unwrap();
-        (EncodingKey::from_rsa_der(der.as_bytes()), jwks.to_string())
-    })
-}
-
-fn token(user: &str, audience: &str) -> String {
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_secs();
-    let claims = json!({
-        "sub": user, "iss": format!("https://{DOMAIN}/"), "aud": audience, "exp": now + 600,
-    });
-    let mut header = Header::new(Algorithm::RS256);
-    header.kid = Some("test".into());
-    encode(&header, &claims, &keys().0).unwrap()
-}
-
-/// Stands in for Auth0.
+/// Stands in for Auth0 and for a podcast publisher.
 async fn fake_internet() -> String {
-    let jwks = keys().1.clone();
-    let router = Router::new().route("/jwks.json", get(move || async move { jwks }));
+    let jwks = jwks();
+    let router = Router::new()
+        .route("/jwks.json", get(move || async move { jwks }))
+        .route("/feed.xml", get(|| async { FEED_WITH_GUID }));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     tokio::spawn(async move { axum::serve(listener, router).await });
@@ -162,6 +140,8 @@ async fn server() {
         .env("AUTH0_AUDIENCE", AUDIENCE)
         .env("AUTH0_JWKS_URL", format!("{internet}/jwks.json"))
         .env("STATIC_DIR", WEB)
+        // The fake publisher is on this machine.
+        .env("ALLOW_PRIVATE_FEEDS", "true")
         .env("BIND_ADDRESS", format!("127.0.0.1:{port}"))
         .env("S3_BUCKET", "unopod-test")
         .env("S3_ENDPOINT", endpoint)
@@ -175,10 +155,18 @@ async fn server() {
     let base = format!("http://127.0.0.1:{port}");
     wait_until_up(&base, &mut running, Duration::from_secs(30)).await;
 
+    let huge = Client::new()
+        .post(format!("{base}/v1/subscriptions"))
+        .body(vec![b'x'; 2 * 1024 * 1024])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(huge.status(), StatusCode::PAYLOAD_TOO_LARGE);
+
     let health = reqwest::get(format!("{base}/healthz")).await.unwrap();
     assert_eq!(health.status(), StatusCode::OK);
 
-    behaves_like_unopod(&base).await;
+    behaves_like_unopod(&base, &internet).await;
 }
 
 #[tokio::test]
@@ -207,14 +195,14 @@ async fn worker() {
     // The first run compiles the Worker.
     wait_until_up(&base, &mut running, Duration::from_secs(600)).await;
 
-    behaves_like_unopod(&base).await;
+    behaves_like_unopod(&base, &internet).await;
 
     drop(running);
     let _ = std::fs::remove_dir_all(storage);
 }
 
 /// Everything here must hold wherever the backend is hosted.
-async fn behaves_like_unopod(base: &str) {
+async fn behaves_like_unopod(base: &str, internet: &str) {
     let client = Client::new();
     let list_url = format!("{base}/v1/subscriptions");
     let alice = token("auth0|alice", AUDIENCE);
@@ -253,6 +241,8 @@ async fn behaves_like_unopod(base: &str) {
     }
 
     // Routing.
+    let posted = client.post(format!("{base}/v1/deletions/1")).send().await;
+    assert_eq!(posted.unwrap().status(), StatusCode::METHOD_NOT_ALLOWED);
     for (method, path, expected) in [
         (
             Method::PUT,
@@ -312,6 +302,68 @@ async fn behaves_like_unopod(base: &str) {
         assert_eq!(status, StatusCode::OK);
     }
     assert_eq!(list(&bob, "").await["total"], 4);
+
+    // One subscription: read, change, delete.
+    let carol = token("auth0|carol", AUDIENCE);
+    let send = async |method: Method, path: &str, body: Option<Value>| -> (StatusCode, Value) {
+        let mut request = client
+            .request(method, format!("{base}/v1/{path}"))
+            .bearer_auth(&carol);
+        if let Some(body) = body {
+            request = request.json(&body);
+        }
+        let response = request.send().await.unwrap();
+        (response.status(), response.json().await.unwrap_or_default())
+    };
+    let (_, added) = add(&carol, &["https://a.example/rss"]).await;
+    let guid = added["success"][0]["guid"].as_str().unwrap().to_string();
+    let one = format!("subscriptions/{guid}");
+
+    let (status, got) = send(Method::GET, &one, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(got["feed_url"], "https://a.example/rss");
+
+    let off = json!({ "is_subscribed": false });
+    let (status, changed) = send(Method::PATCH, &one, Some(off)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(changed["is_subscribed"], false);
+    let (status, _) = send(Method::PATCH, &one, Some(json!({}))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // Another user can't see it.
+    let response = client
+        .get(format!("{base}/v1/{one}"))
+        .bearer_auth(&bob)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+
+    let (status, deleted) = send(Method::DELETE, &one, None).await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    let deletion = format!("deletions/{}", deleted["deletion_id"]);
+    let (status, progress) = send(Method::GET, &deletion, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(progress["status"], "SUCCESS");
+    let (status, gone) = send(Method::GET, &one, None).await;
+    assert_eq!(status, StatusCode::GONE);
+    assert_eq!(gone["code"], 410);
+    let (status, _) = send(Method::GET, "deletions/99", None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    // After replying, the feed is read and its own GUID adopted.
+    let feed_url = format!("{internet}/feed.xml");
+    let (_, added) = add(&carol, &[&feed_url]).await;
+    let ours = added["success"][0]["guid"].as_str().unwrap().to_string();
+    let started = Instant::now();
+    loop {
+        let (_, got) = send(Method::GET, &format!("subscriptions/{ours}"), None).await;
+        if got["new_guid"] == FEED_GUID {
+            break;
+        }
+        assert!(started.elapsed() < Duration::from_secs(10), "{got}");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
 
     // The web app, including a path that only the app itself knows about.
     let index = std::fs::read_to_string(format!("{WEB}/index.html")).expect("build web/ first");

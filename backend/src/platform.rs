@@ -6,6 +6,9 @@
 
 use std::{future::Future, time::Duration};
 
+/// Feeds larger than this are not read.
+pub const MAX_FEED: usize = 10 * 1024 * 1024;
+
 /// A failure that isn't the caller's fault. It becomes a 500.
 #[derive(Debug)]
 pub struct Error(pub String);
@@ -38,7 +41,12 @@ pub trait Platform: Sync {
         etag: Option<&str>,
     ) -> impl Future<Output = Result<bool>> + Send;
 
+    /// For addresses we chose ourselves.
     fn fetch(&self, url: &str) -> impl Future<Output = Result<Fetched>> + Send;
+
+    /// For addresses a user typed. It must not reach private networks, and it
+    /// gives up on a body over `MAX_FEED` bytes.
+    fn fetch_feed(&self, url: &str) -> impl Future<Output = Result<Fetched>> + Send;
 
     fn now_ms(&self) -> u64;
 
