@@ -26,6 +26,9 @@ npm run build   # needed before the backend can serve it
 Sign-in needs `http://localhost:5173` in the Auth0 application's callback URLs,
 logout URLs and web origins.
 
+To stay signed in across reloads, turn on **Allow Offline Access** for the Auth0
+API, and the **Refresh Token** grant and **rotation** for the application.
+
 ## Backend
 
 The same code runs as a Cloudflare Worker or as a stand-alone server.

@@ -13,18 +13,28 @@ import {
 import { type FormEvent, useCallback, useEffect, useState } from 'react'
 import { type Subscription, addSubscription, deleteSubscription, listSubscriptions } from './api'
 
+const EXPIRED = ['login_required', 'missing_refresh_token', 'invalid_grant']
+
 export default function Subscriptions() {
-  const { getAccessTokenSilently } = useAuth0()
+  const { getAccessTokenSilently, loginWithRedirect } = useAuth0()
   const [list, setList] = useState<Subscription[]>()
   const [url, setUrl] = useState('')
   const [busy, setBusy] = useState(false)
   const [problem, setProblem] = useState('')
 
   const token = useCallback(async () => {
-    const value = await getAccessTokenSilently()
+    let value
+    try {
+      value = await getAccessTokenSilently()
+    } catch (error) {
+      // The saved sign-in can no longer be renewed, so start a new one.
+      const code = (error as { error?: string }).error
+      if (code && EXPIRED.includes(code)) await loginWithRedirect()
+      throw error
+    }
     if (!value) throw new Error('Could not get a token. Sign out and in again.')
     return value
-  }, [getAccessTokenSilently])
+  }, [getAccessTokenSilently, loginWithRedirect])
 
   const load = useCallback(async () => {
     setList(await listSubscriptions(await token()))
