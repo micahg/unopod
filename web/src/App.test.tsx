@@ -165,6 +165,23 @@ describe('subscriptions', () => {
     expect(await screen.findByText(/Could not get a token/)).toBeTruthy()
   })
 
+  it('signs in again when the saved sign-in has expired', async () => {
+    getAccessTokenSilently.mockRejectedValue(
+      Object.assign(new Error('Unknown or invalid refresh token.'), { error: 'invalid_grant' }),
+    )
+    backend()
+    render(<App />)
+    await waitFor(() => expect(loginWithRedirect).toHaveBeenCalled())
+  })
+
+  it('does not redirect on other token errors', async () => {
+    getAccessTokenSilently.mockRejectedValue(new Error('offline'))
+    backend()
+    render(<App />)
+    expect(await screen.findByText('offline')).toBeTruthy()
+    expect(loginWithRedirect).not.toHaveBeenCalled()
+  })
+
   it('removes a feed once confirmed', async () => {
     const fetch = backend([subscription(1)])
     vi.spyOn(window, 'confirm').mockReturnValue(true)

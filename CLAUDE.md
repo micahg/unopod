@@ -28,6 +28,7 @@ Build order: backend, web, Garmin, Android. An early Garmin test (download, play
 ## Auth and subscriptions
 
 - Subscriptions follow the Open Podcast API draft (schema 0.1.0), under `/v1`, JSON only.
+- The web app stays signed in with rotating refresh tokens kept in local storage.
 - Web and Android use Auth0 access tokens. Podcast players use the secret device URL. `{userId}` is SHA-256 of the token's `sub`.
 - Auth0 dev tenant `unopod-dev.ca.auth0.com`; API `unopod-api`, audience `https://unopod.steakholdermeating.com/api`; SPA `unopod-web`, client ID `o05BV3G4UeaIW2jCIfH9tPV2DsrIJZOD` (public). Android gets a Native app later.
 - `unopod.steakholdermeating.com` is the address for now.
@@ -39,7 +40,7 @@ Build order: backend, web, Garmin, Android. An early Garmin test (download, play
 
 - Built: Auth0 token check, all Open Podcast API subscription endpoints (including the background `podcast:guid` lookup), running as a Worker (R2) or a server (S3), local only. React + MUI web app in `web/` (sign in, add, list, remove). Not deployed.
 - Not built: the combined feed, sync. A changed feed URL does not keep the old one.
-- Not yet tried with a real Auth0 token.
+- Sign-in has been tried locally with a real Auth0 account.
 - Parsing a 3.2 MB feed took about 23 ms natively, over the free plan's 10 ms CPU limit.
 
 ## Commands
